@@ -70,6 +70,7 @@ real `SELECT ... FOR UPDATE` row locking on the ticket sequence.
 | POST | `/auth/refresh/` | `{refresh}` → rotated pair (tenant claims preserved) |
 | POST | `/auth/logout/` | signed-in |
 | GET | `/auth/me/` | identity + memberships |
+| POST | `/auth/change-password/` | tenant admin changes own password in central master, then Tixelise |
 
 ### Platform (`platform_admin` only)
 `GET|POST /platform/tenants/` · `GET|PATCH /platform/tenants/{id}/` ·

@@ -698,6 +698,45 @@ def update_central_user(
     }
 
 
+def update_central_user_password(tenant_code, central_id, password):
+    """Update a linked central password after verifying tenant ownership."""
+    central_id = str(central_id or "").strip()
+    if not central_id:
+        raise CentralUpdateRejected("No central account is linked to this user.")
+
+    url = f"{USER_MASTER_URL}{central_id}/"
+    ok, status_code, record, error = _central_request("GET", url)
+    if status_code == 404:
+        raise CentralUpdateRejected("The linked central account no longer exists.")
+    if not ok or not isinstance(record, dict):
+        raise CentralMasterUnavailable(
+            error or "The linked central account could not be verified."
+        )
+
+    expected_client = (tenant_code or "").strip().upper()
+    belongs = (record.get("client_id") or "").strip().upper() == expected_client
+    if not belongs or not record.get("tixelise"):
+        raise CentralUpdateRejected(
+            "The linked central account could not be verified for this organization."
+        )
+
+    ok, status_code, _data, error = _central_request(
+        "PATCH", url, {"password": password}, attempts=1
+    )
+    if not ok:
+        if status_code is not None and 400 <= status_code < 500:
+            raise CentralUpdateRejected(error)
+        raise CentralMasterUnavailable(
+            error or "The central password could not be updated."
+        )
+
+    return {
+        "status": "updated",
+        "central_user_id": central_id,
+        "detail": "Central password updated.",
+    }
+
+
 class TenantCurrencyOptionsView(APIView):
     """
     Currency/country list for the tenant form. The browser never calls the

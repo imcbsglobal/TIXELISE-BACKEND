@@ -4,13 +4,14 @@ from unittest import mock
 from urllib.error import HTTPError
 
 from django.contrib.auth import get_user_model
+from django.db import DatabaseError
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from apps.accounts.services import authenticate_central_tenant_user
-from apps.core.exceptions import CentralMasterUnavailable
+from apps.core.exceptions import CentralMasterUnavailable, CentralUpdateRejected
 from apps.staff.models import StaffProfile
-from apps.tenancy.models import Tenant
+from apps.tenancy.models import Tenant, TenantMembership
 
 from .base import APITestBase
 
@@ -351,3 +352,101 @@ class AuthTests(APITestBase):
             self.assertFalse(
                 authenticate_central_tenant_user("AAAA", "admin_a", "wrong")
             )
+
+
+class PasswordChangeTests(APITestBase):
+    def setUp(self):
+            super().setUp()
+            self.membership = TenantMembership.objects.get(
+                tenant=self.tenant_a, user=self.admin_a_user
+            )
+            self.membership.central_user_id = "central-101"
+            self.membership.save(update_fields=["central_user_id"])
+
+    def _change_password(self, **overrides):
+            payload = {
+                "current_password": "AdminPass123!",
+                "new_password": "A_BetterSecurePass123!",
+                "confirm_new_password": "A_BetterSecurePass123!",
+            }
+            payload.update(overrides)
+            return self.client.post(
+                "/api/v1/auth/change-password/", payload, format="json"
+            )
+
+    def test_password_change_updates_central_then_local(self):
+            self.login_admin_a()
+            calls = []
+
+            def update_central(tenant_code, central_id, password):
+                calls.append((tenant_code, central_id, password))
+
+            with mock.patch(
+                "apps.accounts.views.authenticate_central_tenant_user",
+                return_value=True,
+            ), mock.patch(
+                "apps.platform_admin.views.update_central_user_password",
+                side_effect=update_central,
+            ):
+                response = self._change_password()
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+            self.assertEqual(
+                calls, [("AAAA", "central-101", "A_BetterSecurePass123!")]
+            )
+            self.admin_a_user.refresh_from_db()
+            self.assertTrue(self.admin_a_user.check_password("A_BetterSecurePass123!"))
+
+    def test_wrong_current_password_does_not_update_either_store(self):
+            self.login_admin_a()
+            with mock.patch(
+                "apps.accounts.views.authenticate_central_tenant_user",
+                return_value=False,
+            ), mock.patch(
+                "apps.platform_admin.views.update_central_user_password"
+            ) as update_central:
+                response = self._change_password()
+
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("Current password doesn't match.", response.data["error"]["message"])
+            update_central.assert_not_called()
+            self.admin_a_user.refresh_from_db()
+            self.assertTrue(self.admin_a_user.check_password("AdminPass123!"))
+
+    def test_central_failure_does_not_update_local_password(self):
+            self.login_admin_a()
+            with mock.patch(
+                "apps.accounts.views.authenticate_central_tenant_user",
+                return_value=True,
+            ), mock.patch(
+                "apps.platform_admin.views.update_central_user_password",
+                side_effect=CentralUpdateRejected("Central rejected the update."),
+            ):
+                response = self._change_password()
+
+            self.assertEqual(response.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+            self.admin_a_user.refresh_from_db()
+            self.assertTrue(self.admin_a_user.check_password("AdminPass123!"))
+
+    def test_local_save_failure_attempts_to_restore_central_password(self):
+            self.login_admin_a()
+            with mock.patch(
+                "apps.accounts.views.authenticate_central_tenant_user",
+                return_value=True,
+            ), mock.patch(
+                "apps.platform_admin.views.update_central_user_password"
+            ) as update_central, mock.patch.object(
+                User, "save", side_effect=DatabaseError("database unavailable")
+            ):
+                response = self._change_password()
+
+            self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+            self.assertEqual(
+                update_central.call_args_list,
+                [
+                    mock.call("AAAA", "central-101", "A_BetterSecurePass123!"),
+                    mock.call("AAAA", "central-101", "AdminPass123!"),
+                ],
+            )
+            self.admin_a_user.refresh_from_db()
+            self.assertTrue(self.admin_a_user.check_password("AdminPass123!"))

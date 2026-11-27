@@ -1,14 +1,26 @@
 from django.contrib.auth import get_user_model
-from django.db import transaction
-from rest_framework import status
+from django.db import DatabaseError, transaction
+from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from apps.accounts.services import authenticate_central_tenant_user
 from apps.audit.services import record_audit
+from apps.core.exceptions import (
+    CentralMasterUnavailable,
+    CentralUpdateRejected,
+    TixeliseAPIException,
+)
+from apps.core.permissions import IsTenantAdmin
 
-from .serializers import LoginSerializer, MeSerializer, build_tokens
+from .serializers import (
+    ChangePasswordSerializer,
+    LoginSerializer,
+    MeSerializer,
+    build_tokens,
+)
 
 User = get_user_model()
 
@@ -66,6 +78,74 @@ class MeView(APIView):
 
     def get(self, request):
         return Response(MeSerializer(request.user).data)
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated, IsTenantAdmin]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(
+            data=request.data, context={"user": request.user}
+        )
+        serializer.is_valid(raise_exception=True)
+        current_password = serializer.validated_data["current_password"]
+        new_password = serializer.validated_data["new_password"]
+        membership = request.membership
+        tenant = request.tenant_obj
+
+        if not membership.central_user_id:
+            raise CentralUpdateRejected(
+                "No central account is linked to this user, so the password was not changed."
+            )
+
+        if not authenticate_central_tenant_user(
+            tenant.code, request.user.username, current_password
+        ):
+            raise serializers.ValidationError(
+                {"current_password": "Current password doesn't match."}
+            )
+
+        from apps.platform_admin.views import update_central_user_password
+
+        update_central_user_password(
+            tenant.code, membership.central_user_id, new_password
+        )
+
+        try:
+            with transaction.atomic():
+                request.user.set_password(new_password)
+                request.user.save(update_fields=["password"])
+        except DatabaseError as local_error:
+            try:
+                update_central_user_password(
+                    tenant.code, membership.central_user_id, current_password
+                )
+            except (CentralMasterUnavailable, CentralUpdateRejected) as rollback_error:
+                raise TixeliseAPIException(
+                    detail=(
+                        "The central password was updated, but the local update failed "
+                        "and the central password could not be restored. Contact support."
+                    ),
+                    code="PASSWORD_CHANGE_PARTIAL_FAILURE",
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                ) from rollback_error
+            raise TixeliseAPIException(
+                detail=(
+                    "The local password update failed. The central password was "
+                    "restored; please try again."
+                ),
+                code="PASSWORD_CHANGE_FAILED",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from local_error
+
+        record_audit(
+            actor=request.user,
+            tenant=tenant,
+            action="auth.password_changed",
+            target_type="user",
+            target_id=request.user.id,
+        )
+        return Response({"detail": "Password updated."}, status=status.HTTP_200_OK)
 
 
 class LogoutView(APIView):

@@ -255,7 +255,44 @@ Authorization: Bearer <access>
 
 > Phase 1 is stateless: the client discards both tokens. (Server-side refresh blacklisting is a documented follow-up.)
 
-### 3.4 Current identity
+### 3.4 Change password
+
+```
+POST /api/v1/auth/change-password/
+Authorization: Bearer <access>
+```
+
+Tenant admins can change their own password. Tixelise verifies `current_password`
+through the central login service, then PATCHes only `password` on the linked
+central user record before saving the new password hash locally. The central
+user ID is read from the authenticated user's tenant membership, never from
+the request body. If the central update fails, the local password is unchanged.
+If the local database save fails after central succeeds, Tixelise attempts to
+restore the central password to the verified current password.
+
+**Request:**
+
+```json
+{
+  "current_password": "CurrentPass123!",
+  "new_password": "NewPass123!",
+  "confirm_new_password": "NewPass123!"
+}
+```
+
+**Response `200 OK`:**
+
+```json
+{ "detail": "Password updated." }
+```
+
+The API never logs or returns password values. A failed current-password check
+returns `400 VALIDATION_ERROR`; central-master errors prevent the local update.
+If the local save and central rollback both fail, the response reports a
+`503 PASSWORD_CHANGE_PARTIAL_FAILURE` because the two databases may be out of
+sync.
+
+### 3.5 Current identity
 
 ```
 GET /api/v1/auth/me/
