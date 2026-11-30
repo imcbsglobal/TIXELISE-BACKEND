@@ -10,6 +10,7 @@ POST /auth/login/                      -> access token + tenant
 GET  /pos/events/                      -> assigned, active events
 GET  /pos/events/{id}/categories/      -> categories + server-side prices
 POST /pos/sales/                       -> sale + tickets[]  (print these)
+POST /pos/sales/batch/                 -> sales[] + tickets[] for several events (optional)
 
 POST /auth/refresh/                    -> only when a call answers 401
 ```
@@ -399,6 +400,51 @@ Full status list:
 
 ---
 
+## 6b. `POST /api/v1/pos/sales/batch/`
+
+Records several events in one all-or-nothing checkout. Use it when the till holds a
+basket spanning events; keep `/pos/sales/` for a single event.
+
+**Headers:** same as `/pos/sales/`, including the mandatory `Idempotency-Key`.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `sales` | array | yes | 1–10 entries, one per event |
+| `sales[].event` | int | yes | Event being sold |
+| `sales[].items` | array | yes | At least one line |
+| `sales[].items[].category` | int | yes | Category id |
+| `sales[].items[].quantity` | int | yes | 1–100 per line; 500 tickets max per batch |
+
+```json
+{
+  "sales": [
+    { "event": 19, "items": [{ "category": 1, "quantity": 2 }] },
+    { "event": 20, "items": [{ "category": 9, "quantity": 1 }] }
+  ]
+}
+```
+
+`201 CREATED`:
+
+```json
+{
+  "batch_reference": "EV004-B-1A2B3C4D",
+  "sales": [
+    { "id": 88, "sale_reference": "EV004-S-7A1B2C3D", "tickets": [] },
+    { "id": 89, "sale_reference": "EV004-S-8B2C3D4E", "tickets": [] }
+  ],
+  "replayed": false
+}
+```
+
+Each entry in `sales` has the same shape as the single-sale response, including its own
+`tickets[]`. Retrying with the same key and payload returns `200` with the original
+batch and `"replayed": true`. If any event fails validation, **no** sales, tickets, or
+sequence numbers are committed. Error codes are the same as `/pos/sales/`, plus
+`BATCH_TOO_LARGE` and `DUPLICATE_EVENT`.
+
+---
+
 ## 7. The whole flow, in order
 
 ```
@@ -420,10 +466,14 @@ Full status list:
    { "event": 19, "items": [ { "category": 1, "quantity": 2 } ] }
    -> 201 { "sale_reference": "…", "gross_total": "998.00", "tickets": [ … ] }
 
-5  Print every object in tickets[], then show the confirmation screen.
+ 5  Print every object in tickets[], then show the confirmation screen.
 ```
 
+For a basket spanning events, replace step 4 with `POST /api/v1/pos/sales/batch/` and
+print `tickets[]` from every object in its `sales` array.
+
 Carry only three ids between steps: the `access` token, the chosen `event.id`, and the
+
 chosen `category` values. Everything else — prices, totals, ticket codes — is produced by
 the server.
 

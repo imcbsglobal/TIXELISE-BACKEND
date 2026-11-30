@@ -29,7 +29,7 @@ Every endpoint lists the method, path, auth role, request body, response body, a
 | Header | Required | Value |
 |---|---|---|
 | `Authorization` | All endpoints except login | `Bearer <access_token>` |
-| `Idempotency-Key` | `POST /pos/sales/` only | Unique string (max 128 chars) per sale attempt — reuse it on retries |
+| `Idempotency-Key` | Sale endpoints | Unique string (max 128 chars) per sale/batch attempt — reuse it on retries |
 | `Content-Type` | All POST/PATCH | `application/json` |
 | `X-Correlation-ID` | Optional (request) | Server echoes it back on the response; also generated when absent |
 
@@ -106,8 +106,10 @@ Tenant context comes **only from verified JWT claims**. Every request re-checks 
  │   POST /auth/login/ (tenant_code=DREAMS001, ravi)                     │
  │   GET  /pos/events/                → only assigned + active events    │
  │   GET  /pos/events/1/categories/   → sellable categories + prices     │
- │   POST /pos/sales/  (Idempotency-Key)                                 │
- │        → validates assignment → window → price → locks sequence       │
+  │   POST /pos/sales/  (Idempotency-Key)                                 │
+  │   POST /pos/sales/batch/  → several events, all or nothing             │
+  │        → validates assignment → window → price → locks sequence       │
+
  │        → Sale + Tickets committed → print payload returned            │
  │   GET  /pos/tickets/{id}/print/   → header/footer + ticket payload   │
  │   GET|PATCH /pos/ticket-print/    → printed header + footer          │
@@ -120,7 +122,9 @@ Tenant context comes **only from verified JWT claims**. Every request re-checks 
  │   GET /admin/dashboard/        → today's totals                       │
  │   GET /admin/sales/?event=1    → sale detail with price snapshots     │
  │   GET /admin/tickets/          → ticket codes, statuses               │
- │   POST /admin/tickets/manual/  → issue manual (charged) tickets       │
+  │   POST /admin/tickets/manual/       → issue manual (charged) tickets   │
+  │   POST /admin/tickets/manual-batch/ → several events, all or nothing   │
+
  │   GET /admin/reports/daily/    → event/category/staff breakdowns      │
  │   GET /admin/audit-logs/       → full trace with correlation IDs      │
  └────────────────────────────────────────────────────────────────────────┘
@@ -1434,6 +1438,44 @@ active/effective price), `CATEGORY_NOT_ALLOWED` (assignment restricts
 categories), `IDEMPOTENCY_CONFLICT`. An unknown or other-tenant agent returns
 `404 NOT_FOUND`.
 
+#### Manual multi-event batch
+
+```
+POST /api/v1/admin/tickets/manual-batch/
+Idempotency-Key: 9d5b7f30-3a2c-4d18-9e64-7a1c2b3d4e5f
+```
+
+Tenant admin only. Issues one sale per event inside a single transaction, so either
+every event is issued or none are. Maximum 10 events and 500 tickets per batch.
+Each object in `sales` accepts the same fields as `/admin/tickets/manual/`.
+
+```json
+{
+  "sales": [
+    { "event": 1, "agent": 2, "items": [{ "category": 2, "quantity": 2 }] },
+    { "event": 4, "items": [{ "category": 7, "quantity": 1 }] }
+  ]
+}
+```
+
+**Response `201 Created`:**
+
+```json
+{
+  "batch_reference": "DREAMS001-B-1A2B3C4D",
+  "sales": [
+    { "id": 51, "sale_reference": "DREAMS001-M-7A1B2C3D", "tickets": [] },
+    { "id": 52, "sale_reference": "DREAMS001-M-8B2C3D4E", "tickets": [] }
+  ],
+  "replayed": false
+}
+```
+
+Every object in `sales` has the same shape as a manual sale, including its own
+`items[]` and `tickets[]`. Replaying the same key and payload returns `200` with
+`"replayed": true`. Errors are the same as the single-event endpoint, plus
+`DUPLICATE_EVENT` and `BATCH_TOO_LARGE`.
+
 #### Ticket print payload
 
 ```
@@ -2261,6 +2303,45 @@ Sequence scope = one counter per `(tenant, event)` shared by all staff. Uniquene
 | 400 | `DUPLICATE_CATEGORY` | Same category twice in one request |
 | 400 | `VALIDATION_ERROR` | Missing/invalid `event` or `items` |
 | 404 | `NOT_FOUND` | Event or category not in this tenant |
+
+### 6.3b Multi-event batch
+
+```
+POST /api/v1/pos/sales/batch/
+Authorization: Bearer <access>
+Idempotency-Key: 550e8400-e29b-41d4-a716-446655440001
+```
+
+Records 1–10 events in one all-or-nothing transaction. Staff is still derived from the
+token; every event is checked for assignment, active status, sales window, and prices.
+Maximum 500 tickets per batch.
+
+```json
+{
+  "sales": [
+    { "event": 1, "items": [{ "category": 1, "quantity": 2 }] },
+    { "event": 4, "items": [{ "category": 7, "quantity": 1 }] }
+  ]
+}
+```
+
+**Response `201 Created`:**
+
+```json
+{
+  "batch_reference": "DREAMS001-B-1A2B3C4D",
+  "sales": [
+    { "id": 1, "sale_reference": "DREAMS001-S-6800898B", "tickets": [] },
+    { "id": 2, "sale_reference": "DREAMS001-S-91AA22CD", "tickets": [] }
+  ],
+  "replayed": false
+}
+```
+
+Each object in `sales` has the same shape as 6.3, including its own `tickets[]`.
+Retries with the same key and payload answer `200` with `"replayed": true`. If any
+event fails, no sales, tickets, or sequence numbers are committed. Extra error codes:
+`DUPLICATE_EVENT`, `BATCH_TOO_LARGE`.
 
 ### 6.4 My sales history
 

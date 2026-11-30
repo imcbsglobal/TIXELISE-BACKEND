@@ -13,8 +13,9 @@ from apps.staff.models import StaffProfile
 from apps.taxation.services import apply_tax_to_line, resolve_tax_for_event
 from apps.ticketing.models import Ticket
 
-from .serializers import SaleCreateSerializer, SaleSerializer
-from .services import create_sale
+from .models import Sale
+from .serializers import POSSaleBatchCreateSerializer, SaleCreateSerializer, SaleSerializer
+from .services import create_batch_sales, create_sale
 
 
 def _current_staff(request) -> StaffProfile:
@@ -140,6 +141,49 @@ class POSSaleCreateView(APIView):
         payload = SaleSerializer(sale).data
         payload["replayed"] = result["replayed"]
         return Response(payload, status=status.HTTP_201_CREATED if not result["replayed"] else status.HTTP_200_OK)
+
+
+class POSSaleBatchCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsPOSSStaff]
+
+    def post(self, request):
+        staff = _current_staff(request)
+        serializer = POSSaleBatchCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        groups = [
+            {
+                "event": sale["event"],
+                "staff": staff,
+                "items_data": [
+                    {"category_id": item["category"], "quantity": item["quantity"]}
+                    for item in sale["items"]
+                ],
+            }
+            for sale in serializer.validated_data["sales"]
+        ]
+
+        idempotency_key = request.headers.get("Idempotency-Key") or request.data.get(
+            "idempotency_key"
+        )
+        result = create_batch_sales(
+            tenant=request.tenant_obj,
+            user=request.user,
+            source=Sale.Source.POS,
+            groups=groups,
+            idempotency_key=idempotency_key,
+        )
+        payload = {
+            "batch_reference": result["batch"].reference,
+            "sales": [SaleSerializer(sale).data for sale in result["sales"]],
+            "replayed": result["replayed"],
+        }
+        return Response(
+            payload,
+            status=status.HTTP_201_CREATED
+            if not result["replayed"]
+            else status.HTTP_200_OK,
+        )
 
 
 class POSSaleHistoryView(APIView):

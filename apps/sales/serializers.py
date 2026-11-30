@@ -17,6 +17,10 @@ class SaleCreateSerializer(serializers.Serializer):
     items = SaleItemCreateSerializer(many=True)
 
 
+class POSSaleBatchCreateSerializer(serializers.Serializer):
+    sales = SaleCreateSerializer(many=True, allow_empty=False)
+
+
 class SaleItemSerializer(serializers.ModelSerializer):
     category_code = serializers.CharField(source="category.code", read_only=True)
     category_name = serializers.CharField(source="category.name", read_only=True)

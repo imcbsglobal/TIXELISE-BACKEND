@@ -27,7 +27,7 @@ from apps.assignments.models import StaffEventAssignment
 from apps.catalog.models import EventPrice, TicketCategory
 from apps.core.exceptions import ValidationError
 from apps.events.models import Event
-from apps.sales.models import IdempotencyRecord, Sale, SaleItem
+from apps.sales.models import IdempotencyRecord, Sale, SaleBatch, SaleItem
 from apps.ticketing.models import Ticket, TicketSequence
 
 TICKETS = "tickets"
@@ -47,6 +47,7 @@ def summarize(tenant):
     return {
         "tickets": Ticket.objects.filter(tenant=tenant).count(),
         "sales": sales.count(),
+        "sale_batches": SaleBatch.objects.filter(tenant=tenant).count(),
         "sale_items": SaleItem.objects.filter(sale__tenant=tenant).count(),
         "sequences": TicketSequence.objects.filter(tenant=tenant).count(),
         "pos_sales": sales.filter(source=Sale.Source.POS).count(),
@@ -139,6 +140,7 @@ def purge(tenant, scopes):
     deleted = {
         "tickets": 0,
         "sales": 0,
+        "sale_batches": 0,
         "sale_items": 0,
         "sequences": 0,
         "events": 0,
@@ -158,6 +160,8 @@ def purge(tenant, scopes):
         _, per_model = Sale.objects.filter(tenant=tenant).delete()
         deleted["sales"] = _count(per_model, Sale)
         deleted["sale_items"] = _count(per_model, SaleItem)
+        _, per_model = SaleBatch.objects.filter(tenant=tenant).delete()
+        deleted["sale_batches"] = _count(per_model, SaleBatch)
 
     if MASTERS in wanted:
         _delete_masters(tenant, deleted)

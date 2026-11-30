@@ -2,7 +2,7 @@
 
 ## 1. Current table inventory
 
-The current SQLite database contains **25 tables**: **18 application tables**
+The current schema contains **26 tables**: **19 application tables**
 and **7 Django framework tables**. Application tables use the `tixelise_`
 prefix. Django framework table names are unchanged.
 
@@ -27,15 +27,16 @@ prefix. Django framework table names are unchanged.
 | 17 | `tixelise_events_event` | Application |
 | 18 | `tixelise_sales_idempotencyrecord` | Application |
 | 19 | `tixelise_sales_sale` | Application |
-| 20 | `tixelise_sales_saleitem` | Application |
-| 21 | `tixelise_staff_staffprofile` | Application |
-| 22 | `tixelise_tenancy_tenant` | Application |
-| 23 | `tixelise_tenancy_tenantmembership` | Application |
-| 24 | `tixelise_ticketing_ticket` | Application |
-| 25 | `tixelise_ticketing_ticketsequence` | Application |
+| 20 | `tixelise_sales_salebatch` | Application |
+| 21 | `tixelise_sales_saleitem` | Application |
+| 22 | `tixelise_staff_staffprofile` | Application |
+| 23 | `tixelise_tenancy_tenant` | Application |
+| 24 | `tixelise_tenancy_tenantmembership` | Application |
+| 25 | `tixelise_ticketing_ticket` | Application |
+| 26 | `tixelise_ticketing_ticketsequence` | Application |
 
-This inventory reflects the checked-in database file and models as of
-2026-11-03. Application tables were renamed from the former
+This inventory reflects the models as of
+2026-11-30. Application tables were renamed from the former
 `<app>_<model>_tixelise` form to the `tixelise_<app>_<model>` form by the
 per-app `0003_*` migrations. The database configured at runtime can differ when
 `DATABASE_URL` points to another database.
@@ -216,6 +217,9 @@ These tables are maintained by Django and keep their standard names.
 - **Sale lifecycle:** A sale belongs to a tenant, event, and staff profile.
   Sale items store quantities and price snapshots. Tickets point to their
   sale, event, staff member, ticket category, and tenant.
+- **Batch lifecycle:** A sale batch groups one or more sales from one checkout.
+  `sale.batch_id` is nullable; ordinary single-event sales leave it `NULL`.
+  The batch carries its own idempotency key and does not duplicate sale totals.
 - **Ticket numbering:** Ticket sequence rows are scoped to a `(tenant, event)`
   pair. Ticket rows enforce uniqueness for `(tenant, event, sequence_number)`.
 - **Deletion behavior:** Foreign-key deletion policies are defined in Django

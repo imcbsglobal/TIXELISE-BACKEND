@@ -2,6 +2,7 @@ from django.urls import path
 
 from .print_profile import TicketPrintProfileView, TicketPrintView
 from .views import (
+    ManualTicketBatchIssueView,
     ManualTicketIssueView,
     TicketDetailView,
     TicketListView,
@@ -10,6 +11,11 @@ from .views import (
 
 urlpatterns = [
     path("tickets/", TicketListView.as_view(), name="admin-tickets"),
+    path(
+        "tickets/manual-batch/",
+        ManualTicketBatchIssueView.as_view(),
+        name="admin-ticket-manual-batch-issue",
+    ),
     path(
         "tickets/manual/",
         ManualTicketIssueView.as_view(),

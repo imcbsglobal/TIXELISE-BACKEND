@@ -9,11 +9,13 @@ from rest_framework.views import APIView
 from apps.audit.services import record_audit
 from apps.core.exceptions import Forbidden, NotFound
 from apps.core.permissions import IsTenantAdmin
+from apps.sales.models import Sale
 from apps.sales.serializers import SaleSerializer
-from apps.sales.services import issue_manual_tickets
+from apps.sales.services import create_batch_sales, issue_manual_tickets
 
 from .models import Ticket
 from .serializers import (
+    ManualTicketBatchIssueSerializer,
     ManualTicketIssueSerializer,
     TicketListSerializer,
     TicketSerializer,
@@ -171,6 +173,50 @@ class ManualTicketIssueView(APIView):
 
         payload = SaleSerializer(result["sale"]).data
         payload["replayed"] = result["replayed"]
+        return Response(
+            payload,
+            status=status.HTTP_201_CREATED
+            if not result["replayed"]
+            else status.HTTP_200_OK,
+        )
+
+
+class ManualTicketBatchIssueView(APIView):
+    permission_classes = [IsAuthenticated, IsTenantAdmin]
+
+    def post(self, request):
+        serializer = ManualTicketBatchIssueSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        groups = []
+        for sale in serializer.validated_data["sales"]:
+            groups.append(
+                {
+                    "event": sale["event"],
+                    "staff_id": sale.get("staff"),
+                    "agent_id": sale.get("agent"),
+                    "items_data": [
+                        {"category_id": item["category"], "quantity": item["quantity"]}
+                        for item in sale["items"]
+                    ],
+                }
+            )
+
+        idempotency_key = request.headers.get(
+            "Idempotency-Key"
+        ) or request.data.get("idempotency_key")
+        result = create_batch_sales(
+            tenant=request.tenant_obj,
+            user=request.user,
+            source=Sale.Source.MANUAL,
+            groups=groups,
+            idempotency_key=idempotency_key,
+        )
+        payload = {
+            "batch_reference": result["batch"].reference,
+            "sales": [SaleSerializer(sale).data for sale in result["sales"]],
+            "replayed": result["replayed"],
+        }
         return Response(
             payload,
             status=status.HTTP_201_CREATED

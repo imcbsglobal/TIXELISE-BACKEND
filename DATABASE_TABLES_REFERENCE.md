@@ -24,7 +24,7 @@
 
 ---
 
-## 1. Table inventory (25 tables)
+## 1. Table inventory (26 tables)
 
 | # | Table | Owner | Django model | Rows |
 |---:|---|---|---|---:|
@@ -43,16 +43,17 @@
 | 13 | `tixelise_sales_sale` | Application | `sales.Sale` | 2 |
 | 14 | `tixelise_sales_saleitem` | Application | `sales.SaleItem` | 3 |
 | 15 | `tixelise_sales_idempotencyrecord` | Application | `sales.IdempotencyRecord` | 2 |
-| 16 | `tixelise_ticketing_ticketsequence` | Application | `ticketing.TicketSequence` | 2 |
-| 17 | `tixelise_ticketing_ticket` | Application | `ticketing.Ticket` | 5 |
-| 18 | `tixelise_audit_auditlog` | Application | `audit.AuditLog` | 134 |
-| 19 | `auth_group` | Django framework | `auth.Group` | 0 |
-| 20 | `auth_group_permissions` | Django framework | `auth.Group.permissions` (M2M) | 0 |
-| 21 | `auth_permission` | Django framework | `auth.Permission` | 80 |
-| 22 | `django_admin_log` | Django framework | `admin.LogEntry` | 0 |
-| 23 | `django_content_type` | Django framework | `contenttypes.ContentType` | 20 |
-| 24 | `django_migrations` | Django framework | migration history | 36 |
-| 25 | `django_session` | Django framework | session store | 2 |
+| 16 | `tixelise_sales_salebatch` | Application | `sales.SaleBatch` | 0 |
+| 17 | `tixelise_ticketing_ticketsequence` | Application | `ticketing.TicketSequence` | 2 |
+| 18 | `tixelise_ticketing_ticket` | Application | `ticketing.Ticket` | 5 |
+| 19 | `tixelise_audit_auditlog` | Application | `audit.AuditLog` | 134 |
+| 20 | `auth_group` | Django framework | `auth.Group` | 0 |
+| 21 | `auth_group_permissions` | Django framework | `auth.Group.permissions` (M2M) | 0 |
+| 22 | `auth_permission` | Django framework | `auth.Permission` | 80 |
+| 23 | `django_admin_log` | Django framework | `admin.LogEntry` | 0 |
+| 24 | `django_content_type` | Django framework | `contenttypes.ContentType` | 20 |
+| 25 | `django_migrations` | Django framework | migration history | 37 |
+| 26 | `django_session` | Django framework | session store | 2 |
 
 ### Foreign-key map (exact links)
 
@@ -66,6 +67,7 @@ tixelise_tenancy_tenant (id)
 ├── tixelise_staff_staffprofile.tenant_id
 ├── tixelise_assignments_staffeventassignment.tenant_id
 ├── tixelise_sales_sale.tenant_id
+├── tixelise_sales_salebatch.tenant_id
 ├── tixelise_sales_idempotencyrecord.tenant_id
 ├── tixelise_ticketing_ticketsequence.tenant_id
 ├── tixelise_ticketing_ticket.tenant_id
@@ -80,6 +82,7 @@ tixelise_accounts_user (id)
 ├── tixelise_staff_staffprofile.created_by_id    (nullable)
 ├── tixelise_assignments_staffeventassignment.created_by_id (nullable)
 ├── tixelise_sales_sale.created_by_id            (nullable)
+├── tixelise_sales_salebatch.actor_id
 ├── tixelise_sales_idempotencyrecord.actor_id
 ├── tixelise_audit_auditlog.actor_id             (nullable)
 └── django_admin_log.user_id
@@ -106,6 +109,9 @@ tixelise_sales_sale (id)
 ├── tixelise_sales_saleitem.sale_id
 ├── tixelise_sales_idempotencyrecord.sale_id     (nullable)
 └── tixelise_ticketing_ticket.sale_id
+
+tixelise_sales_salebatch (id)
+└── tixelise_sales_sale.batch_id                 (nullable)
 
 tixelise_assignments_staffeventassignment (id)
 └── tixelise_assignments_staffeventassignment_allowed_categories.staffeventassignment_id

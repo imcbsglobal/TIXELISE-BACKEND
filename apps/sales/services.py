@@ -34,7 +34,7 @@ from apps.staff.models import StaffProfile
 from apps.taxation.services import apply_tax_to_line, resolve_tax_for_event
 from apps.ticketing.models import Ticket, TicketSequence
 
-from .models import IdempotencyRecord, Sale, SaleItem
+from .models import IdempotencyRecord, Sale, SaleBatch, SaleItem
 
 IDEMPOTENCY_TTL_DAYS = 7
 
@@ -158,6 +158,88 @@ def build_ticket_code(tenant, staff, event, issued_at, sequence_number) -> str:
     )
 
 
+def _create_sale_records(
+    *,
+    tenant,
+    user,
+    staff,
+    agent,
+    event,
+    lines,
+    tax,
+    now,
+    source,
+    batch=None,
+    idempotency_key=None,
+    request_hash=None,
+):
+    total_tickets = sum(quantity for _, quantity, _, _, _ in lines)
+    gross_total = sum((line[3] for line in lines), Decimal("0.00"))
+    tax_total = sum((line[4] for line in lines), Decimal("0.00"))
+    sequence_numbers = _allocate_sequence(tenant, event, total_tickets)
+    prefix = "M" if source == Sale.Source.MANUAL else "S"
+
+    sale = Sale.objects.create(
+        tenant=tenant,
+        event=event,
+        staff=staff,
+        agent=agent,
+        batch=batch,
+        sale_reference=f"{tenant.code}-{prefix}-{secrets.token_hex(4).upper()}",
+        gross_total=gross_total,
+        tax_total=tax_total,
+        refund_total=Decimal("0.00"),
+        currency=tenant.currency,
+        created_by=user,
+        status=Sale.Status.COMPLETED,
+        source=source,
+    )
+
+    tickets = []
+    seq_iter = iter(sequence_numbers)
+    for category, quantity, unit_price, line_total, tax_amount in lines:
+        SaleItem.objects.create(
+            sale=sale,
+            category=category,
+            quantity=quantity,
+            unit_price_snapshot=unit_price,
+            line_total=line_total,
+            tax_rate_snapshot=tax.rate if tax else Decimal("0.00"),
+            tax_code=tax.code if tax else "",
+            tax_name=tax.name if tax else "",
+            tax_amount=tax_amount,
+            hsn_code=tax.hsn_code if tax else "",
+        )
+        for _ in range(quantity):
+            seq = next(seq_iter)
+            code = build_ticket_code(tenant, staff, event, now, seq)
+            tickets.append(
+                Ticket.objects.create(
+                    tenant=tenant,
+                    ticket_code=code,
+                    event=event,
+                    staff=staff,
+                    sale=sale,
+                    category=category,
+                    sequence_number=seq,
+                    status=Ticket.Status.ISSUED,
+                )
+            )
+
+    if idempotency_key is not None:
+        IdempotencyRecord.objects.create(
+            tenant=tenant,
+            actor=user,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash or "",
+            sale=sale,
+            status=IdempotencyRecord.Status.COMPLETED,
+            expires_at=now + timedelta(days=IDEMPOTENCY_TTL_DAYS),
+        )
+
+    return sale, tickets
+
+
 def create_sale(*, tenant, user, staff, event_id, items_data, idempotency_key):
     """
     Full sale creation. Returns {"sale": Sale, "tickets": [...],
@@ -212,70 +294,24 @@ def create_sale(*, tenant, user, staff, event_id, items_data, idempotency_key):
         )
         for category, quantity, unit_price in priced_items
     ]
-    total_tickets = sum(quantity for _, quantity, _, _, _ in lines)
-    gross_total = sum((line[3] for line in lines), Decimal("0.00"))
-    tax_total = sum((line[4] for line in lines), Decimal("0.00"))
     now = timezone.now()
 
     max_attempts = 6
     for attempt in range(max_attempts):
         try:
             with transaction.atomic():
-                sequence_numbers = _allocate_sequence(tenant, event, total_tickets)
-
-                sale = Sale.objects.create(
+                sale, tickets = _create_sale_records(
                     tenant=tenant,
-                    event=event,
+                    user=user,
                     staff=staff,
-                    sale_reference=(
-                        f"{tenant.code}-S-{secrets.token_hex(4).upper()}"
-                    ),
-                    gross_total=gross_total,
-                    tax_total=tax_total,
-                    currency=tenant.currency,
-                    created_by=user,
-                    status=Sale.Status.COMPLETED,
-                )
-
-                tickets = []
-                seq_iter = iter(sequence_numbers)
-                for category, quantity, unit_price, line_total, tax_amount in lines:
-                    SaleItem.objects.create(
-                        sale=sale,
-                        category=category,
-                        quantity=quantity,
-                        unit_price_snapshot=unit_price,
-                        line_total=line_total,
-                        tax_rate_snapshot=tax.rate if tax else Decimal("0.00"),
-                        tax_code=tax.code if tax else "",
-                        tax_name=tax.name if tax else "",
-                        tax_amount=tax_amount,
-                        hsn_code=tax.hsn_code if tax else "",
-                    )
-                    for _ in range(quantity):
-                        seq = next(seq_iter)
-                        code = build_ticket_code(tenant, staff, event, now, seq)
-                        tickets.append(
-                            Ticket.objects.create(
-                                tenant=tenant,
-                                ticket_code=code,
-                                event=event,
-                                staff=staff,
-                                sale=sale,
-                                category=category,
-                                sequence_number=seq,
-                                status=Ticket.Status.ISSUED,
-                            )
-                        )
-
-                IdempotencyRecord.objects.create(
-                    tenant=tenant,
-                    actor=user,
+                    agent=None,
+                    event=event,
+                    lines=lines,
+                    tax=tax,
+                    now=now,
+                    source=Sale.Source.POS,
                     idempotency_key=idempotency_key,
                     request_hash=fingerprint,
-                    sale=sale,
-                    status=IdempotencyRecord.Status.COMPLETED,
-                    expires_at=now + timedelta(days=IDEMPOTENCY_TTL_DAYS),
                 )
 
                 record_audit(
@@ -289,8 +325,8 @@ def create_sale(*, tenant, user, staff, event_id, items_data, idempotency_key):
                         "event": event.code,
                         "staff": staff.staff_code,
                         "tickets": len(tickets),
-                        "gross_total": str(gross_total),
-                        "tax_total": str(tax_total),
+                        "gross_total": str(sale.gross_total),
+                        "tax_total": str(sale.tax_total),
                     },
                 )
 
@@ -477,72 +513,24 @@ def issue_manual_tickets(
         )
         for category, quantity, unit_price in priced_items
     ]
-    total_tickets = sum(quantity for _, quantity, _, _, _ in lines)
-    gross_total = sum((line[3] for line in lines), Decimal("0.00"))
-    tax_total = sum((line[4] for line in lines), Decimal("0.00"))
-    zero = Decimal("0.00")
     now = timezone.now()
 
     max_attempts = 6
     for attempt in range(max_attempts):
         try:
             with transaction.atomic():
-                sequence_numbers = _allocate_sequence(tenant, event, total_tickets)
-
-                sale = Sale.objects.create(
+                sale, tickets = _create_sale_records(
                     tenant=tenant,
-                    event=event,
+                    user=user,
                     staff=staff,
                     agent=agent,
-                    sale_reference=f"{tenant.code}-M-{secrets.token_hex(4).upper()}",
-                    gross_total=gross_total,
-                    tax_total=tax_total,
-                    refund_total=zero,
-                    currency=tenant.currency,
-                    created_by=user,
-                    status=Sale.Status.COMPLETED,
+                    event=event,
+                    lines=lines,
+                    tax=tax,
+                    now=now,
                     source=Sale.Source.MANUAL,
-                )
-
-                tickets = []
-                seq_iter = iter(sequence_numbers)
-                for category, quantity, unit_price, line_total, tax_amount in lines:
-                    SaleItem.objects.create(
-                        sale=sale,
-                        category=category,
-                        quantity=quantity,
-                        unit_price_snapshot=unit_price,
-                        line_total=line_total,
-                        tax_rate_snapshot=tax.rate if tax else Decimal("0.00"),
-                        tax_code=tax.code if tax else "",
-                        tax_name=tax.name if tax else "",
-                        tax_amount=tax_amount,
-                        hsn_code=tax.hsn_code if tax else "",
-                    )
-                    for _ in range(quantity):
-                        seq = next(seq_iter)
-                        code = build_ticket_code(tenant, staff, event, now, seq)
-                        tickets.append(
-                            Ticket.objects.create(
-                                tenant=tenant,
-                                ticket_code=code,
-                                event=event,
-                                staff=staff,
-                                sale=sale,
-                                category=category,
-                                sequence_number=seq,
-                                status=Ticket.Status.ISSUED,
-                            )
-                        )
-
-                IdempotencyRecord.objects.create(
-                    tenant=tenant,
-                    actor=user,
                     idempotency_key=idempotency_key,
                     request_hash=fingerprint,
-                    sale=sale,
-                    status=IdempotencyRecord.Status.COMPLETED,
-                    expires_at=now + timedelta(days=IDEMPOTENCY_TTL_DAYS),
                 )
 
                 record_audit(
@@ -556,8 +544,8 @@ def issue_manual_tickets(
                         "event": event.code,
                         "staff": staff.staff_code,
                         "tickets": len(tickets),
-                        "gross_total": str(gross_total),
-                        "tax_total": str(tax_total),
+                        "gross_total": str(sale.gross_total),
+                        "tax_total": str(sale.tax_total),
                         "categories": [c.code for c, _, _ in priced_items],
                         "codes": [t.ticket_code for t in tickets],
                     },
@@ -576,5 +564,237 @@ def issue_manual_tickets(
 
     raise BadRequest(
         detail="Could not issue the tickets due to a conflict. Please retry.",
+        code="SALE_CONFLICT",
+    )
+
+
+MAX_BATCH_EVENTS = 10
+MAX_BATCH_TICKETS = 500
+
+
+def _check_batch_idempotency(tenant, actor, idempotency_key, fingerprint):
+    existing = SaleBatch.objects.filter(
+        tenant=tenant, actor=actor, idempotency_key=idempotency_key
+    ).first()
+    if existing is None:
+        return None
+    if existing.request_hash != fingerprint:
+        raise IdempotencyConflict()
+    return existing
+
+
+def _prepare_batch_group(*, tenant, user, group, source):
+    event = _load_event(tenant.id, group["event"])
+    if event.status != Event.Status.ACTIVE:
+        raise EventNotSellable(f"Event is {event.status}.")
+    if source == Sale.Source.POS and not event.is_within_sales_window():
+        raise SalesWindowClosed()
+
+    items_data = group["items_data"]
+    if not items_data:
+        raise BadRequest(detail="At least one item is required.", code="EMPTY_SALE")
+
+    staff = group.get("staff")
+    agent = group.get("agent")
+    if source == Sale.Source.MANUAL:
+        agent = _load_agent(tenant, group["agent_id"]) if group.get("agent_id") is not None else None
+
+    categories = _load_categories(tenant, items_data)
+
+    if source == Sale.Source.POS:
+        _check_assignment(tenant.id, staff, event, categories)
+    elif group.get("staff_id") is None:
+        staff = get_admin_holder(tenant, user)
+    else:
+        staff = _load_manual_staff(tenant, group["staff_id"])
+        assignment = _manual_assignment(tenant, staff, event)
+        if assignment.restrict_categories:
+            allowed_ids = set(
+                assignment.allowed_categories.values_list("id", flat=True)
+            )
+            for category in categories:
+                if category.id not in allowed_ids:
+                    raise CategoryNotAllowed(
+                        "This ticket category is not allowed for this staff member."
+                    )
+
+    quantities = [item["quantity"] for item in items_data]
+    priced_items = _resolve_prices(tenant, event, categories, quantities)
+    tax = resolve_tax_for_event(event, tenant)
+    lines = [
+        (
+            category,
+            quantity,
+            unit_price,
+            *apply_tax_to_line(unit_price=unit_price, quantity=quantity, tax=tax),
+        )
+        for category, quantity, unit_price in priced_items
+    ]
+    return {
+        "event": event,
+        "staff": staff,
+        "agent": agent,
+        "items_data": items_data,
+        "priced_items": priced_items,
+        "lines": lines,
+        "tax": tax,
+    }
+
+
+def _batch_fingerprint(source, prepared):
+    rows = []
+    for group in sorted(prepared, key=lambda item: item["event"].id):
+        rows.append(
+            {
+                "event": group["event"].id,
+                "staff": group["staff"].id,
+                "agent": group["agent"].id if group["agent"] else None,
+                "items": group["items_data"],
+            }
+        )
+    return request_fingerprint({"source": source, "sales": rows})
+
+
+def _batch_result(batch, replayed):
+    sales = list(
+        batch.sales.select_related("event", "staff", "agent", "created_by")
+        .prefetch_related(
+            "items__category",
+            "tickets__event",
+            "tickets__staff",
+            "tickets__category",
+        )
+    )
+    tickets = [ticket for sale in sales for ticket in sale.tickets.all()]
+    return {"batch": batch, "sales": sales, "tickets": tickets, "replayed": replayed}
+
+
+def create_batch_sales(*, tenant, user, source, groups, idempotency_key):
+    if not idempotency_key or len(idempotency_key) > 128:
+        raise BadRequest(
+            detail="A valid Idempotency-Key header (max 128 chars) is required.",
+            code="IDEMPOTENCY_KEY_REQUIRED",
+        )
+    if not groups:
+        raise BadRequest(detail="At least one sale is required.", code="EMPTY_SALE")
+    if len(groups) > MAX_BATCH_EVENTS:
+        raise BadRequest(
+            detail=f"A batch may contain at most {MAX_BATCH_EVENTS} events.",
+            code="BATCH_TOO_LARGE",
+        )
+
+    event_ids = [group["event"] for group in groups]
+    if len(set(event_ids)) != len(event_ids):
+        raise BadRequest(
+            detail="An event can only appear once in a batch.",
+            code="DUPLICATE_EVENT",
+        )
+
+    total_requested = sum(
+        item["quantity"] for group in groups for item in group["items_data"]
+    )
+    if total_requested > MAX_BATCH_TICKETS:
+        raise BadRequest(
+            detail=f"A batch may contain at most {MAX_BATCH_TICKETS} tickets.",
+            code="BATCH_TOO_LARGE",
+        )
+
+    prepared = [
+        _prepare_batch_group(tenant=tenant, user=user, group=group, source=source)
+        for group in groups
+    ]
+    prepared.sort(key=lambda group: group["event"].id)
+    fingerprint = _batch_fingerprint(source, prepared)
+    now = timezone.now()
+    max_attempts = 6
+
+    for attempt in range(max_attempts):
+        replay = _check_batch_idempotency(tenant, user, idempotency_key, fingerprint)
+        if replay is not None:
+            return _batch_result(replay, True)
+
+        try:
+            with transaction.atomic():
+                batch = SaleBatch.objects.create(
+                    tenant=tenant,
+                    reference=f"{tenant.code}-B-{secrets.token_hex(4).upper()}",
+                    source=source,
+                    actor=user,
+                    idempotency_key=idempotency_key,
+                    request_hash=fingerprint,
+                    status=SaleBatch.Status.COMPLETED,
+                )
+                sales = []
+                tickets = []
+                for group in prepared:
+                    sale, sale_tickets = _create_sale_records(
+                        tenant=tenant,
+                        user=user,
+                        staff=group["staff"],
+                        agent=group["agent"],
+                        event=group["event"],
+                        lines=group["lines"],
+                        tax=group["tax"],
+                        now=now,
+                        source=source,
+                        batch=batch,
+                    )
+                    sales.append(sale)
+                    tickets.extend(sale_tickets)
+
+                    metadata = {
+                        "sale_reference": sale.sale_reference,
+                        "batch_reference": batch.reference,
+                        "event": group["event"].code,
+                        "staff": group["staff"].staff_code,
+                        "tickets": len(sale_tickets),
+                        "gross_total": str(sale.gross_total),
+                        "tax_total": str(sale.tax_total),
+                    }
+                    if source == Sale.Source.MANUAL:
+                        metadata["categories"] = [
+                            category.code for category, _, _ in group["priced_items"]
+                        ]
+                        metadata["codes"] = [ticket.ticket_code for ticket in sale_tickets]
+                    record_audit(
+                        actor=user,
+                        tenant=tenant,
+                        action=(
+                            "tickets.manual_issued"
+                            if source == Sale.Source.MANUAL
+                            else "sale.created"
+                        ),
+                        target_type="sale",
+                        target_id=sale.id,
+                        metadata=metadata,
+                    )
+
+                record_audit(
+                    actor=user,
+                    tenant=tenant,
+                    action="sale_batch.created",
+                    target_type="sale_batch",
+                    target_id=batch.id,
+                    metadata={
+                        "batch_reference": batch.reference,
+                        "source": source,
+                        "events": [group["event"].code for group in prepared],
+                        "sales": len(sales),
+                        "tickets": len(tickets),
+                    },
+                )
+                return _batch_result(batch, False)
+        except (IntegrityError, OperationalError) as exc:
+            if not _is_transient(exc):
+                raise
+            if attempt == max_attempts - 1:
+                break
+            import time
+
+            time.sleep(0.05 * (2**attempt))
+            continue
+
+    raise BadRequest(
+        detail="Could not complete the batch due to a conflict. Please retry.",
         code="SALE_CONFLICT",
     )

@@ -3,6 +3,44 @@ from django.db import models
 from apps.core.models import TenantOwnedModel
 
 
+class SaleBatch(TenantOwnedModel):
+    class Status(models.TextChoices):
+        COMPLETED = "completed", "Completed"
+
+    class Source(models.TextChoices):
+        POS = "pos", "POS"
+        MANUAL = "manual", "Manual"
+
+    reference = models.CharField(max_length=64)
+    source = models.CharField(max_length=16, choices=Source.choices, db_index=True)
+    actor = models.ForeignKey(
+        "accounts.User", on_delete=models.PROTECT, related_name="sale_batches"
+    )
+    idempotency_key = models.CharField(max_length=128)
+    request_hash = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.COMPLETED, db_index=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "tixelise_sales_salebatch"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "reference"], name="uniq_tenant_sale_batch_reference"
+            ),
+            models.UniqueConstraint(
+                fields=["tenant", "actor", "idempotency_key"],
+                name="uniq_tenant_actor_batch_idempotency_key",
+            ),
+        ]
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return self.reference
+
+
 class Sale(TenantOwnedModel):
     class Status(models.TextChoices):
         COMPLETED = "completed", "Completed"
@@ -22,6 +60,13 @@ class Sale(TenantOwnedModel):
     )
     agent = models.ForeignKey(
         "agents.Agent",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="sales",
+    )
+    batch = models.ForeignKey(
+        SaleBatch,
         null=True,
         blank=True,
         on_delete=models.PROTECT,

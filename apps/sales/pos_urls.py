@@ -5,6 +5,7 @@ from apps.ticketing.views import TicketReprintView
 
 from .pos_views import (
     POSCategoryListView,
+    POSSaleBatchCreateView,
     POSSaleCreateView,
     POSSaleHistoryView,
     POSTicketDetailView,
@@ -18,6 +19,7 @@ urlpatterns = [
         POSCategoryListView.as_view(),
         name="pos-event-categories",
     ),
+    path("sales/batch/", POSSaleBatchCreateView.as_view(), name="pos-sale-batch-create"),
     path("sales/", POSSaleCreateView.as_view(), name="pos-sale-create"),
     path("sales/history/", POSSaleHistoryView.as_view(), name="pos-sale-history"),
     path("tickets/<uuid:pk>/", POSTicketDetailView.as_view(), name="pos-ticket-detail"),

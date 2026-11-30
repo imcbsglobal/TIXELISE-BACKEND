@@ -87,7 +87,7 @@ real `SELECT ... FOR UPDATE` row locking on the ticket sequence.
 | Staff | `GET|POST /admin/staff/` · `GET|PATCH /admin/staff/{id}/` · `POST /admin/staff/{id}/deactivate|reset-password/` |
 | Assignments | `GET|POST /admin/assignments/` · `POST /admin/assignments/{id}/revoke/` |
 | Sales | `GET /admin/sales/?event=&staff=&date_from=&date_to=` · `GET /admin/sales/{id}/` |
-| Tickets | `GET /admin/tickets/` · `GET /admin/tickets/{id}/` · `POST /admin/tickets/{id}/reprint/` · `GET /admin/tickets/{id}/print/` · `GET|PATCH /admin/ticket-print/` |
+| Tickets | `GET /admin/tickets/` · `GET /admin/tickets/{id}/` · `POST /admin/tickets/manual/` · `POST /admin/tickets/manual-batch/` · `POST /admin/tickets/{id}/reprint/` · `GET /admin/tickets/{id}/print/` · `GET|PATCH /admin/ticket-print/` |
 | Reports | `GET /admin/reports/daily/?date=YYYY-MM-DD` · `GET /admin/reports/staff/?date_from=&date_to=` · `GET /admin/reports/staff-summary/?date_from=&date_to=` · `GET /admin/reports/staff-sales/?date_from=&date_to=` |
 | Audit | `GET /admin/audit-logs/?action=&actor=` |
 | Company (central) | `GET /admin/company-master/?search=` · `POST /admin/company-master/` · `GET|PUT|PATCH|DELETE /admin/company-master/{id}/` — authenticated pass-through to the central company master, always scoped to this tenant's client ID; one company per client (`409` on a second create); nothing is stored locally |
@@ -98,6 +98,7 @@ real `SELECT ... FOR UPDATE` row locking on the ticket sequence.
 | GET | `/pos/events/` | assigned + active only |
 | GET | `/pos/events/{id}/categories/` | honors assignment category restrictions |
 | POST | `/pos/sales/` | **requires `Idempotency-Key` header** |
+| POST | `/pos/sales/batch/` | multi-event sale; **requires `Idempotency-Key` header** |
 | GET | `/pos/sales/history/` | own sales |
 | GET | `/pos/tickets/{id}/` | own tickets only |
 | POST | `/pos/tickets/{id}/reprint/` | records reprint, never re-issues |
@@ -113,6 +114,22 @@ Headers: Authorization: Bearer <access>, Idempotency-Key: <uuid>
   "items": [{"category": 1, "quantity": 2}]
 }
 ```
+
+Multi-event batch (all events commit or none do):
+
+```powershell
+POST /api/v1/pos/sales/batch/
+Headers: Authorization: Bearer <access>, Idempotency-Key: <uuid>
+{
+  "sales": [
+    {"event": 1, "items": [{"category": 1, "quantity": 2}]},
+    {"event": 2, "items": [{"category": 9, "quantity": 1}]}
+  ]
+}
+```
+
+Admin batches use `POST /api/v1/admin/tickets/manual-batch/` with the same
+`sales[]` array; each entry may also include `staff` and `agent`.
 
 Ticket code format (server-generated, DB-unique):
 
@@ -161,7 +178,7 @@ backend/
 │   ├── staff/         staff profiles + provisioning
 │   ├── assignments/   staff-event assignments (POS security gate)
 │   ├── ticketing/     TicketSequence, Ticket, reprint
-│   ├── sales/         Sale/SaleItem/IdempotencyRecord + sale service + POS API
+│   ├── sales/         SaleBatch/Sale/SaleItem/IdempotencyRecord + sale/batch service + POS API
 │   ├── reporting/     dashboard, daily report (tenant timezone)
 │   └── audit/         AuditLog + record_audit service
 ├── tests/             52 tests incl. threaded concurrency
