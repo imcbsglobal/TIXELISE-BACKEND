@@ -231,3 +231,37 @@ class BatchTicketingTests(APITestBase):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(response.data["error"]["code"], "SALES_WINDOW_CLOSED")
         self.assertEqual(Sale.objects.filter(tenant=self.tenant_a).count(), 0)
+
+    def test_admin_can_list_and_retrieve_batches(self):
+        self.login_admin_a()
+        created = self.post_manual(self.two_event_payload())
+        self.assertEqual(created.status_code, 201, created.content)
+        reference = created.data["batch_reference"]
+
+        listing = self.client.get("/api/v1/admin/batches/")
+        self.assertEqual(listing.status_code, 200, listing.content)
+        self.assertEqual(listing.data["count"], 1)
+        row = listing.data["results"][0]
+        self.assertEqual(row["reference"], reference)
+        self.assertEqual(row["source"], "manual")
+        self.assertEqual(row["sales_count"], 2)
+        self.assertEqual(row["ticket_count"], 3)
+
+        batch_id = row["id"]
+        detail = self.client.get(f"/api/v1/admin/batches/{batch_id}/")
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.data["reference"], reference)
+        self.assertEqual(len(detail.data["sales"]), 2)
+        tickets = [ticket for sale in detail.data["sales"] for ticket in sale["tickets"]]
+        self.assertEqual(len(tickets), 3)
+        self.assertTrue(all("ticket_code" in ticket for ticket in tickets))
+
+    def test_batch_list_is_tenant_scoped(self):
+        self.login_admin_a()
+        created = self.post_manual(self.two_event_payload())
+        self.assertEqual(created.status_code, 201, created.content)
+
+        self.login_admin_b()
+        listing = self.client.get("/api/v1/admin/batches/")
+        self.assertEqual(listing.status_code, 200, listing.content)
+        self.assertEqual(listing.data["count"], 0)

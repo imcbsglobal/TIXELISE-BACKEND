@@ -4,7 +4,7 @@ from rest_framework import serializers
 
 from apps.ticketing.serializers import TicketSerializer
 
-from .models import Sale, SaleItem
+from .models import Sale, SaleBatch, SaleItem
 
 
 class SaleItemCreateSerializer(serializers.Serializer):
@@ -51,6 +51,7 @@ class SaleSerializer(serializers.ModelSerializer):
     agent_code = serializers.SerializerMethodField()
     agent_name = serializers.SerializerMethodField()
     agent_place = serializers.SerializerMethodField()
+    batch_reference = serializers.CharField(source="batch.reference", read_only=True, default=None)
     items = SaleItemSerializer(many=True, read_only=True)
     tickets = TicketSerializer(many=True, read_only=True)
     total_payable = serializers.SerializerMethodField()
@@ -82,6 +83,7 @@ class SaleSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "sale_reference",
+            "batch_reference",
             "event",
             "event_code",
             "event_name",
@@ -103,3 +105,36 @@ class SaleSerializer(serializers.ModelSerializer):
             "tickets",
             "created_at",
         ]
+
+
+class SaleBatchSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(source="actor.username", read_only=True)
+    sales_count = serializers.IntegerField(read_only=True)
+    ticket_count = serializers.IntegerField(read_only=True)
+    gross_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    tax_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    total_payable = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = SaleBatch
+        fields = [
+            "id",
+            "reference",
+            "source",
+            "status",
+            "actor",
+            "actor_username",
+            "sales_count",
+            "ticket_count",
+            "gross_total",
+            "tax_total",
+            "total_payable",
+            "created_at",
+        ]
+
+
+class SaleBatchDetailSerializer(SaleBatchSerializer):
+    sales = SaleSerializer(many=True, read_only=True)
+
+    class Meta(SaleBatchSerializer.Meta):
+        fields = SaleBatchSerializer.Meta.fields + ["sales"]
