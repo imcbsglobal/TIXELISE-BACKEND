@@ -88,9 +88,12 @@ def resolve_tax_for_event(event, tenant):
     if mode == "disabled":
         return None
     if mode == "event":
-        rate = _to_rate(getattr(event, "tax_rate", None))
-        if rate <= ZERO:
+        raw_rate = getattr(event, "tax_rate", None)
+        if raw_rate is None:
             return None
+        # An explicit 0% is a real zero-rated/exempt configuration: keep it so
+        # the HSN and "Event tax" label are still frozen onto the sale line.
+        rate = _to_rate(raw_rate)
         return ResolvedTax(
             rate=rate,
             code="",

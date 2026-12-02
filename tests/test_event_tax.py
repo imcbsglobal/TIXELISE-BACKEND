@@ -64,6 +64,20 @@ class EventTaxApiTests(APITestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("tax_rate", response.data["error"]["message"])
 
+    def test_event_tax_accepts_zero_rate(self):
+        response = self._patch_event(tax_mode="event", tax_rate="0", hsn_code="9983")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.data["tax_rate"], "0.00")
+
+        self.login_staff_a()
+        sale = self.sell(
+            self.event_a.id, [{"category": self.cat_a_adult.id, "quantity": 1}]
+        )
+        self.assertEqual(sale.status_code, 201, sale.content)
+        self.assertEqual(sale.data["tax_total"], "0.00")
+        self.assertEqual(sale.data["items"][0]["tax_rate_snapshot"], "0.00")
+        self.assertEqual(sale.data["items"][0]["hsn_code"], "9983")
+
     def test_event_tax_rejects_bad_hsn(self):
         response = self._patch_event(tax_mode="event", tax_rate="12.50", hsn_code="12AB")
         self.assertEqual(response.status_code, 400)

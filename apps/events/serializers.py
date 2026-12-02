@@ -119,9 +119,9 @@ class EventSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"tax_rate": "Tax percentage is required when event tax is on."}
                 )
-            if tax_rate <= 0 or tax_rate > 100:
+            if tax_rate < 0 or tax_rate > 100:
                 raise serializers.ValidationError(
-                    {"tax_rate": "Tax percentage must be greater than 0 and at most 100."}
+                    {"tax_rate": "Tax percentage must be between 0 and 100."}
                 )
 
             hsn_code = attrs.get(
